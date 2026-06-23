@@ -1,0 +1,6 @@
+bert-base-chinese/
+.venv/
+__pycache__/
+fraud/
+snippets/
+original_datasets/
