@@ -33,7 +33,7 @@ from sklearn import metrics
 
 from models.model import SHINE
 from models.cl import Classifier
-from utils import fetch_to_tensor, fetch_to_sparse_tensor
+from util import fetch_to_tensor, fetch_to_sparse_tensor
 
 
 def load_checkpoint(ckpt_path, device):
@@ -261,10 +261,6 @@ class SimSTCModel:
 
 def main():
     parser = argparse.ArgumentParser(description='SimSTC Inference')
-    parser.add_argument('--dataset', '-d', type=str, default='snippets',
-                        help='dataset name')
-    parser.add_argument('--data_path', type=str, default='./data/',
-                        help='data directory')
     parser.add_argument('--ckpt', type=str, required=True,
                         help='checkpoint file path')
     parser.add_argument('--gpu', type=int, default=0,
@@ -280,7 +276,7 @@ def main():
     print(f'[Device] {device}')
     
     # 数据路径
-    data_path = args.data_path + f'./{args.dataset}_data/'
+    data_path = 'data/fraud_data/'
     
     # 加载模型
     model = SimSTCModel.from_checkpoint(args.ckpt, data_path, device)

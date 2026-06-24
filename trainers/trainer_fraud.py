@@ -20,12 +20,15 @@ import torch.nn.functional as F
 import torch.optim as optim
 import time
 import os
+import sys
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import warnings
 from scipy import sparse
 from sklearn import metrics
-from utils import fetch_to_tensor, fetch_to_sparse_tensor, save_res, set_seed
+from util import fetch_to_tensor, fetch_to_sparse_tensor, save_res, set_seed
 from models.model import SHINE
 from models.cl import Classifier
+import types
 
 warnings.filterwarnings('ignore')
 
@@ -41,11 +44,11 @@ DATA_DIR = os.path.join(PROJECT_ROOT, 'data', 'fraud_data') + os.sep   # 预处�
 SAVE_PATH = PROJECT_ROOT + os.sep                                       # 模型和结果保存根目录
 GPU = 0                            # GPU编号
 SEED = 42                          # 随机种子
-HIDDEN_SIZE = 128                  # GCN隐藏层维度
+HIDDEN_SIZE = 256                  # GCN隐藏层维度
 LR = 1e-3                          # 学习率
 WEIGHT_DECAY = 5e-5                # 权重衰减
-DROP_OUT = 0.7                     # Dropout率
-MAX_EPOCH = 20                    # 最大训练轮数
+DROP_OUT = 0.5                     # Dropout率
+MAX_EPOCH = 100                    # 最大训练轮数
 EARLY_STOP_PATIENCE = 10           # 早停耐心轮数
 CONCAT_WORD_EMB = True             # 是否拼接预训练词向量
 
@@ -293,3 +296,37 @@ class TrainerFraud(object):
         self.cls.load_state_dict(checkpoint['cls_state_dict'])
         print(f'  [Checkpoint Loaded] {filepath}')
         return checkpoint
+
+if __name__ == '__main__':
+    params = types.SimpleNamespace(
+        dataset='fraud',
+        data_path=DATA_DIR,
+        save_path=SAVE_PATH,
+        device=torch.device(f'cuda:{GPU}' if torch.cuda.is_available() else 'cpu'),
+        seed=SEED,
+        hidden_size=HIDDEN_SIZE,
+        lr=LR,
+        weight_decay=WEIGHT_DECAY,
+        drop_out=DROP_OUT,
+        max_epoch=MAX_EPOCH,
+        early_stop_patience=EARLY_STOP_PATIENCE,
+        concat_word_emb=CONCAT_WORD_EMB,
+        type_num_node=['query', 'tag', 'word', 'entity'],
+        save_name=os.path.join(SAVE_PATH, 'result_torch_fraud.json'),
+        # 兼容属性（原Trainer引用但本实验不使用）
+        ucl_temp=0.5, alpha=0, theta=1.0,
+        whether_warmup=False, warmup_epochs=10, cos=True, schedule=[120, 160],
+    )
+
+    print(f'Device: {params.device}')
+    print(f'Max Epoch: {params.max_epoch}, LR: {params.lr}, Early Stop: {params.early_stop_patience}')
+
+    set_seed(params.seed)
+    trainer = TrainerFraud(params)
+    test_acc, best_f1 = trainer.train()
+
+    final_ckpt = trainer.save_checkpoint(epoch=params.max_epoch)
+    print(f'[Final Checkpoint] {final_ckpt}')
+
+    save_res(params, test_acc, best_f1)
+    del trainer

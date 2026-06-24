@@ -1,7 +1,7 @@
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-from utils import aggregate
+from util import aggregate
 from models.gcn import GCN
 
 class SHINE(nn.Module):

@@ -9,7 +9,7 @@ import math
 import pickle as pkl
 from scipy import sparse
 from sklearn import metrics
-from utils import fetch_to_tensor, fetch_to_sparse_tensor
+from util import fetch_to_tensor, fetch_to_sparse_tensor
 from models.model import SHINE
 from models.cl import Classifier, UCL
 

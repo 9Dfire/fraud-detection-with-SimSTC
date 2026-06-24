@@ -4,9 +4,6 @@ evaluate_robustness.py - 扰动集推理与鲁棒性评估
 核心方案: 冻结PMI邻接矩阵 + 重算Query关联（TF-IDF）+ 冻结模型前向传播
 
 用法:
-    # 仅获取基线
-    python evaluate_robustness.py --ckpt ./fraud/checkpoint_best.pt --baseline_only
-
     # 评估所有扰动策略
     python evaluate_robustness.py --ckpt ./fraud/checkpoint_best.pt --perturbed_dir ./perturbed_data/
 """
@@ -29,7 +26,7 @@ from sklearn.feature_extraction.text import TfidfVectorizer
 
 from models.model import SHINE
 from models.cl import Classifier
-from utils import fetch_to_tensor, fetch_to_sparse_tensor
+from util import fetch_to_tensor, fetch_to_sparse_tensor
 
 import jieba
 import jieba.posseg as pseg
@@ -280,11 +277,9 @@ def main():
     parser = argparse.ArgumentParser(description='扰动鲁棒性评估')
     parser.add_argument('--ckpt', type=str, required=True, help='Checkpoint路径')
     parser.add_argument('--data_path', type=str, default='./data/fraud_data/', help='数据目录')
-    parser.add_argument('--perturbed_dir', type=str, default=None, help='扰动数据目录')
-    parser.add_argument('--baseline_only', action='store_true', help='仅计算基线')
+    parser.add_argument('--pert_path', type=str, default='./perturbed_data/test_all.json', help='扰动数据目录')
     parser.add_argument('--gpu', type=int, default=0)
     parser.add_argument('--output', type=str, default='./robustness_results.json', help='结果输出')
-    parser.add_argument('--strategies', nargs='+', default=['C', 'U', 'E', 'CU', 'CUE'])
     args = parser.parse_args()
 
     device = torch.device(f'cuda:{args.gpu}' if torch.cuda.is_available() else 'cpu')
@@ -325,72 +320,57 @@ def main():
         }
     }
 
-    if args.baseline_only:
-        json.dump(results, open(args.output, 'w'), indent=2)
-        print(f'\n结果已保存到 {args.output}')
-        return
-
-    # === 扰动评估 ===
-    if not args.perturbed_dir:
-        print('警告: 未指定 --perturbed_dir，仅输出基线结果')
-        json.dump(results, open(args.output, 'w'), indent=2)
-        return
-
     all_results = {'baseline': results['baseline']}
 
-    for strategy in args.strategies:
-        pert_path = os.path.join(args.perturbed_dir, f'test_{strategy}.json')
-        if not os.path.exists(pert_path):
-            print(f'\n[跳过] {pert_path} 不存在')
-            continue
+    pert_path = args.pert_path
+    if not os.path.exists(pert_path):
+        raise FileNotFoundError(f'{pert_path} 不存在')
 
-        print(f'\n[Strategy: {strategy}]')
-        perturbed_texts = json.load(open(pert_path, 'r', encoding='utf-8'))
+    perturbed_texts = json.load(open(pert_path, 'r', encoding='utf-8'))
 
-        # 词汇覆盖率
-        coverage = compute_vocab_coverage(perturbed_texts, vocab_info['words_mapping'])
-        print(f'  词汇覆盖率: {coverage:.2%}')
+    # 词汇覆盖率
+    coverage = compute_vocab_coverage(perturbed_texts, vocab_info['words_mapping'])
+    print(f'  词汇覆盖率: {coverage:.2%}')
 
-        # 重算Query关联
-        q2w_new, q2t_new, q2e_new = recompute_query_adj(
-            perturbed_texts, test_idx, len(labels), vocab_info, device)
+    # 重算Query关联
+    q2w_new, q2t_new, q2e_new = recompute_query_adj(
+        perturbed_texts, test_idx, len(labels), vocab_info, device)
 
-        # 构建扰动后的adj dict
-        adj_pert = dict(adj)  # 浅拷贝（PMI矩阵不变）
-        adj_pert['02'] = fetch_to_sparse_tensor(
-            {'02': q2w_new}, '02', device)
-        adj_pert['01'] = fetch_to_sparse_tensor(
-            {'01': q2t_new}, '01', device)
-        adj_pert['03'] = fetch_to_sparse_tensor(
-            {'03': q2e_new}, '03', device)
+    # 构建扰动后的adj dict
+    adj_pert = dict(adj)  # 浅拷贝（PMI矩阵不变）
+    adj_pert['02'] = fetch_to_sparse_tensor(
+        {'02': q2w_new}, '02', device)
+    adj_pert['01'] = fetch_to_sparse_tensor(
+        {'01': q2t_new}, '01', device)
+    adj_pert['03'] = fetch_to_sparse_tensor(
+        {'03': q2e_new}, '03', device)
 
-        # 冻结模型前向传播
-        model.eval()
-        cls.eval()
-        with torch.no_grad():
-            refine_doc_pert = model.forward_with_adj(adj_pert)
-            doc_fea_pert = torch.cat(refine_doc_pert, dim=-1)
-            output_pert = cls(doc_fea_pert)
-            pert_preds = torch.argmax(output_pert, dim=-1).cpu().numpy()
+    # 冻结模型前向传播
+    model.eval()
+    cls.eval()
+    with torch.no_grad():
+        refine_doc_pert = model.forward_with_adj(adj_pert)
+        doc_fea_pert = torch.cat(refine_doc_pert, dim=-1)
+        output_pert = cls(doc_fea_pert)
+        pert_preds = torch.argmax(output_pert, dim=-1).cpu().numpy()
 
-        pert_preds_test = pert_preds[test_idx]
+    pert_preds_test = pert_preds[test_idx]
 
-        # 计算指标
-        pert_metrics = compute_all_metrics(pert_preds_test, test_labels, base_preds_test)
-        # 补充F1的PD
-        pert_f1 = metrics.f1_score(test_labels, pert_preds_test, average='macro')
-        pert_metrics['pd_f1'] = float((base_f1 - pert_f1) / max(base_f1, 1e-9) * 100)
-        pert_metrics['vocab_coverage'] = float(coverage)
+    # 计算指标
+    pert_metrics = compute_all_metrics(pert_preds_test, test_labels, base_preds_test)
+    # 补充F1的PD
+    pert_f1 = metrics.f1_score(test_labels, pert_preds_test, average='macro')
+    pert_metrics['pd_f1'] = float((base_f1 - pert_f1) / max(base_f1, 1e-9) * 100)
+    pert_metrics['vocab_coverage'] = float(coverage)
 
-        print(f'  Acc: {pert_metrics["acc"]:.4f}  (PD: {pert_metrics["pd_acc"]:.1f}%)')
-        print(f'  F1:  {pert_f1:.4f}  (PD: {pert_metrics["pd_f1"]:.1f}%)')
-        print(f'  LFR: {pert_metrics["lfr"]:.2%}')
+    print(f'  Acc: {pert_metrics["acc"]:.4f}  (PD: {pert_metrics["pd_acc"]:.1f}%)')
+    print(f'  F1:  {pert_f1:.4f}  (PD: {pert_metrics["pd_f1"]:.1f}%)')
+    print(f'  LFR: {pert_metrics["lfr"]:.2%}')
 
-        all_results[strategy] = pert_metrics
+    all_results['perturbed'] = pert_metrics
 
     # 保存结果
     json.dump(all_results, open(args.output, 'w'), indent=2)
-    print(f'\n{"="*60}')
     print(f'[完成] 所有结果已保存到 {args.output}')
 
     # 打印汇总表格
@@ -400,12 +380,9 @@ def main():
     print('-' * 60)
     base = all_results['baseline']
     print(f'{"Baseline":<10} {base["acc"]:>8.4f} {base["f1_macro"]:>8.4f} {"---":>8} {"---":>8} {"---":>8} {"---":>10}')
-    for s in args.strategies:
-        if s in all_results:
-            r = all_results[s]
-            print(f'{s:<10} {r["acc"]:>8.4f} {r.get("f1_macro", 0):>8.4f} '
-                  f'{r["pd_acc"]:>7.1f}% {r["pd_f1"]:>7.1f}% '
-                  f'{r["lfr"]:>7.1%} {r["vocab_coverage"]:>9.1%}')
+    print(f'{"Perturbed":<10} {pert_metrics["acc"]:>8.4f} {pert_metrics.get("f1_macro", 0):>8.4f} '
+            f'{pert_metrics["pd_acc"]:>7.1f}% {pert_metrics["pd_f1"]:>7.1f}% '
+            f'{pert_metrics["lfr"]:>7.1%} {pert_metrics["vocab_coverage"]:>9.1%}')
 
 
 if __name__ == '__main__':

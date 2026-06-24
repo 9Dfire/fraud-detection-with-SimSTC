@@ -4,3 +4,5 @@ __pycache__/
 fraud/
 snippets/
 original_datasets/
+perturbed_data/
+.claude/

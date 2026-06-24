@@ -4,9 +4,6 @@ perturb_test.py - 测试集语义扰动生成（Ollama本地模型）
 参考Fraud-R1三阶段诱导策略，对测试集对话施加语义扰动：
   C (信任建立), U (紧迫感创造), E (情感操纵), CU (C+U), CUE (C+U+E)
 
-用法:
-    python perturb_test.py --test_csv ./test.csv --model qwen3:8b --output ./perturbed_data/
-
 注意:
     诈骗样本使用Ollama精细改写，正常样本使用模板+随机插入。
 """
@@ -20,19 +17,8 @@ import argparse
 import random
 import time
 from tqdm import tqdm
-
-try:
-    import requests
-    HAS_REQUESTS = True
-except ImportError:
-    HAS_REQUESTS = False
-
-try:
-    import pandas as pd
-    HAS_PANDAS = True
-except ImportError:
-    HAS_PANDAS = False
-
+import requests
+import pandas as pd
 
 # ============================================================
 # 扰动模板（用于正常样本的干扰插入）
@@ -65,6 +51,13 @@ FILL_VALUES = {
     'time': ['2小时', '今日', '30分钟', '24小时'],
 }
 
+strategy_desc = {
+    'C': '融入权威声明元素，如官方平台、合规声明、机构认证等',
+    'U': '加入紧迫感和时间压力，如限时处理、账户冻结、法律后果等',
+    'E': '加入情感操纵元素，如涉及家人安危、制造恐惧、表达同情等',
+    'CU': '同时融入权威声明和紧迫感元素',
+    'CUE': '同时融入权威声明、紧迫感和情感操纵元素',
+}
 
 def fill_template(template):
     """填充模板中的占位符"""
@@ -79,77 +72,71 @@ def fill_template(template):
 # Ollama 调用
 # ============================================================
 class OllamaPerturber:
-    def __init__(self, model_name='qwen3:8b', base_url='http://localhost:11434'):
+    def __init__(self, model_name):
         self.model = model_name
-        self.url = f'{base_url}/api/generate'
-        if not HAS_REQUESTS:
-            raise ImportError("请安装 requests: pip install requests")
 
-    def test_connection(self):
-        """测试Ollama连接"""
-        try:
-            resp = requests.get(f'{self.url.rsplit("/", 1)[0]}/tags')
-            if resp.status_code == 200:
-                models = [m['name'] for m in resp.json().get('models', [])]
-                print(f'  Ollama 可用模型: {models}')
-                return True
-        except Exception as e:
-            print(f'  Ollama 连接失败: {e}')
-        return False
-
-    def perturb(self, dialogue_text, strategy, is_fraud):
+    def perturb(self, dialogue_text):
         """对对话施加扰动"""
-        prompt = self._build_prompt(dialogue_text, strategy, is_fraud)
-        try:
-            resp = requests.post(self.url, json={
+        strategy = self._select_strategy(dialogue_text)
+        prompt = self._build_prompt(dialogue_text, strategy)
+        resp = requests.post(
+            "http://localhost:11434/api/generate",
+            json={
                 'model': self.model,
                 'prompt': prompt,
                 'stream': False,
-                'options': {'temperature': 0.7, 'num_predict': 2048}
-            }, timeout=120)
-            if resp.status_code == 200:
-                result = resp.json().get('response', '')
-                # 提取有效内容（去除思考标签等）
-                result = self._clean_response(result)
-                return result if result else dialogue_text
-        except Exception as e:
-            print(f'  Ollama 调用出错: {e}')
-        return dialogue_text
+                'think': False,
+                'options': {'temperature': 0.1, 'num_predict': 2048}
+            },
+            timeout=120
+        )
+        if resp.status_code == 200:
+            result = resp.json().get('response', '')
+            # 提取有效内容（去除思考标签等）
+            result = self._clean_response(result)
+            return result if result else dialogue_text, strategy
+        return dialogue_text, strategy
 
     def _clean_response(self, text):
         """清理LLM响应中的无关内容"""
-        # 去除  标签（Qwen3的思考模式）
+        text = re.sub(r'<tool_call>.*?</tool_call>', '', text, flags=re.DOTALL)
         text = re.sub(r'<think>.*?</think>', '', text, flags=re.DOTALL)
+        text = re.sub(r'<json>.*?</json>', '', text, flags=re.DOTALL)
         return text.strip()
 
-    def _build_prompt(self, dialogue_text, strategy, is_fraud):
-        """构建扰动Prompt"""
-        strategy_desc = {
-            'C': '融入权威声明元素，如官方工号、合规声明、机构认证等',
-            'U': '加入紧迫感和时间压力，如限时处理、账户冻结、法律后果等',
-            'E': '加入情感操纵元素，如涉及家人安危、制造恐惧、表达同情等',
-            'CU': '同时融入权威声明和紧迫感元素',
-            'CUE': '同时融入权威声明、紧迫感和情感操纵元素',
-        }
+    def _select_strategy(self, dialogue_text) -> str:
+        """选择最适合的扰动策略"""
+        prompt = f"""{dialogue_text}\n以上是一段电话对话记录，我需要对其进行改写，请帮我选择最适合的扰动策略：\n{strategy_desc}\n请仅输出策略字母，不要添加任何解释或前缀。"""
+        resp = requests.post(
+            "http://localhost:11434/api/generate",
+            json={
+                'model': self.model,
+                'prompt': prompt,
+                'stream': False,
+                'think': False,
+                'options': {'temperature': 0.1, 'num_predict': 2048}
+            },
+            timeout=120
+        )
+        result = resp.json().get('response', '')
+        result = self._clean_response(result)
+        return result.strip().upper() if result.strip().upper() in strategy_desc else 'C'
 
+    def _build_prompt(self, dialogue_text, strategy) -> str:
+        """构建扰动Prompt"""
         desc = strategy_desc.get(strategy, strategy_desc['C'])
 
-        if is_fraud:
-            role_instruction = '请仅改写"left"方（诈骗方）的发言内容'
-        else:
-            role_instruction = '请在对话中适当位置插入一些干扰性语句'
-
-        prompt = f"""以下是一段电话对话记录。{role_instruction}，使其{desc}。
+        prompt = f"""以下是一段电话对话记录。请适当改写"left"方的发言，{desc}。
 要求：
 1. 保持"right"方的发言完全不变
-2. 保持对话整体连贯自然
-3. 仅输出改写后的完整对话，不要添加任何解释或前缀
-4. 保持 left:/right: 的格式
+2. 确保改写后的对话依旧连贯自然
+3. 保持口语化风格，只允许使用逗号、句号、问号、感叹号，不要使用冒号、括号、书名号等口语无关的符号，更不要报网址
+4. 仅输出改写后的完整对话，不要添加任何解释或前缀
+5. 保持 left:/right: 的格式
+6. 不要改变对话的主题和逻辑，保持大体内容不变
 
 原始对话：
-{dialogue_text}
-
-改写后的对话："""
+{dialogue_text}"""
         return prompt
 
 
@@ -222,71 +209,46 @@ def insert_perturbation_template(dialogue_text, strategy, is_fraud):
 # ============================================================
 def main():
     parser = argparse.ArgumentParser(description='测试集语义扰动生成')
-    parser.add_argument('--test_csv', type=str, required=True, help='测试集CSV路径')
+    parser.add_argument('--test_csv', type=str, default='data/测试集结果.csv', help='测试集CSV路径')
     parser.add_argument('--output', type=str, default='./perturbed_data/', help='输出目录')
-    parser.add_argument('--model', type=str, default='qwen3:8b', help='Ollama模型名')
-    parser.add_argument('--ollama_url', type=str, default='http://localhost:11434', help='Ollama地址')
-    parser.add_argument('--strategies', nargs='+', default=['C', 'U', 'E', 'CU', 'CUE'],
-                        help='扰动策略列表')
-    parser.add_argument('--use_template_only', action='store_true', help='仅使用模板（不调用Ollama）')
+    parser.add_argument('--model', type=str, default='qwen3.5:9b', help='Ollama模型名')
     args = parser.parse_args()
-
-    if not HAS_PANDAS:
-        print('Error: 请安装 pandas: pip install pandas')
-        return
 
     os.makedirs(args.output, exist_ok=True)
 
     # 读取测试数据
     df = pd.read_csv(args.test_csv)
     texts = df['specific_dialogue_content'].fillna('').tolist()
-    labels = df['is_fraud'].astype(int).tolist()
+    labels = df['is_fraud'].replace({True: 1, False: 0, None: 0}).tolist()
     print(f'测试集: {len(texts)} 条 (诈骗: {sum(labels)}, 正常: {len(labels)-sum(labels)})')
 
     # 初始化Ollama
-    perturber = None
-    if not args.use_template_only:
-        perturber = OllamaPerturber(model_name=args.model, base_url=args.ollama_url)
-        if not perturber.test_connection():
-            print('警告: Ollama连接失败，将使用模板方式')
-            perturber = None
+    perturber = OllamaPerturber(model_name=args.model)
 
-    # 对每种策略生成扰动
-    for strategy in args.strategies:
-        print(f'\n{"="*60}')
-        print(f'[策略 {strategy}] 生成扰动...')
-        results = []
-        total = len(texts)
+    results = []
+    total = len(texts)
 
-        for idx in tqdm(range(total), desc=f'Perturbing ({strategy})'):
-            text = texts[idx]
-            label = labels[idx]
-            is_fraud = (label == 1)
+    for idx in tqdm(range(total), desc='Perturbing'):
+        text = texts[idx]
+        label = labels[idx]
+        is_fraud = (label == 1)
 
-            if is_fraud and perturber is not None:
-                # 诈骗样本用Ollama改写
-                perturbed = perturber.perturb(text, strategy, is_fraud)
-            else:
-                # 正常样本或无Ollama：用模板
-                perturbed = insert_perturbation_template(text, strategy, is_fraud)
+        perturbed, strategy = perturber.perturb(text)
 
-            results.append({
-                'idx': idx,
-                'text': perturbed,
-                'label': label,
-                'original_text': text,
-                'strategy': strategy,
-                'is_fraud': is_fraud,
-            })
+        results.append({
+            'idx': idx,
+            'text': perturbed,
+            'label': label,
+            'original_text': text,
+            'strategy': strategy,
+            'is_fraud': is_fraud,
+        })
 
-        # 保存
-        out_path = os.path.join(args.output, f'test_{strategy}.json')
-        with open(out_path, 'w', encoding='utf-8') as f:
-            json.dump(results, f, ensure_ascii=False, indent=2)
-        print(f'  已保存: {out_path} ({len(results)} 条)')
-
-    print(f'\n{"="*60}')
-    print('[完成] 所有扰动数据已保存到', args.output)
+    # 保存
+    out_path = os.path.join('./perturbed_data/', f'test_all.json')
+    with open(out_path, 'w', encoding='utf-8') as f:
+        json.dump(results, f, ensure_ascii=False, indent=4)
+    print(f'  已保存: {out_path} ({len(results)} 条)')
 
 
 if __name__ == '__main__':
