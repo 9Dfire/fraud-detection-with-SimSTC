@@ -18,6 +18,7 @@ class GCN(nn.Module):
         else:
             self.register_parameter('bias', None)
         self.reset_parameters()
+        self._norm_cache = {}
 
     def reset_parameters(self):
         stdv = 1. / math.sqrt(self.weight.size(1))
@@ -25,7 +26,22 @@ class GCN(nn.Module):
         if self.bias is not None:
             self.bias.data.uniform_(-stdv, stdv)
 
-    def forward(self, adj, inputs, identity=False): 
+    def _normalize_adj(self, adj):
+        adj_id = id(adj)
+        if adj_id in self._norm_cache:
+            return self._norm_cache[adj_id]
+        adj_c = adj.coalesce()
+        idx, val = adj_c.indices(), adj_c.values()
+        deg = torch.zeros(adj.shape[0], device=adj.device)
+        deg.scatter_add_(0, idx[0], val)
+        deg_inv_sqrt = torch.pow(deg.clamp(min=1e-9), -0.5)
+        new_val = val * deg_inv_sqrt[idx[0]] * deg_inv_sqrt[idx[1]]
+        adj_norm = torch.sparse.FloatTensor(idx, new_val, adj.shape)
+        self._norm_cache[adj_id] = adj_norm
+        return adj_norm
+
+    def forward(self, adj, inputs, identity=False):
+        adj = self._normalize_adj(adj)
         if identity:
             return F.relu(torch.sparse.mm(adj, self.weight) + self.bias)
         return F.relu(torch.sparse.mm(adj, torch.sparse.mm(inputs, self.weight)) + self.bias)

@@ -51,6 +51,8 @@ DROP_OUT = 0.5                     # Dropout率
 MAX_EPOCH = 100                    # 最大训练轮数
 EARLY_STOP_PATIENCE = 10           # 早停耐心轮数
 CONCAT_WORD_EMB = True             # 是否拼接预训练词向量
+NODE_DROP_PROB = 0.2               # 词节点丢弃概率（仅聚合时，不影响GCN）
+LABEL_SMOOTHING = 0.1              # 标签平滑系数
 
 
 class TrainerFraud(object):
@@ -68,6 +70,8 @@ class TrainerFraud(object):
         self.data_path = params.data_path
         self.dropout = params.drop_out
         self.early_stop_patience = getattr(params, 'early_stop_patience', 10)
+        self.node_drop_prob = getattr(params, 'node_drop_prob', 0.0)
+        self.label_smoothing = getattr(params, 'label_smoothing', 0.0)
 
         # 加载数据
         (self.adj_dict, self.features_dict,
@@ -95,6 +99,8 @@ class TrainerFraud(object):
                               self.out_features_dim[0], self.dropout)
         self.cls = self.cls.to(self.device)
 
+        self.clean_adj = self.model.adj  # 保存干净邻接引用，评估时恢复
+
         # 优化器（仅包含 model + classifier，无 UCL）
         self.optim = optim.Adam([
             {'params': self.model.parameters()},
@@ -111,8 +117,21 @@ class TrainerFraud(object):
         best_test_f1 = 0
         best_valid_epoch = 0
         patience_counter = 0
+        do_node_drop = self.node_drop_prob > 0
 
         for i in range(1, self.max_epoch + 1):
+            # 差异化节点 Dropout：仅屏蔽 query-word 边连接到的部分词节点
+            if do_node_drop:
+                adj_train = dict(self.clean_adj)
+                adj_q2w = self.clean_adj['02'].coalesce()
+                idx, val = adj_q2w.indices(), adj_q2w.values()
+                n_words = adj_q2w.shape[1]
+                keep_mask = torch.rand(n_words, device=self.device) > self.node_drop_prob
+                edge_keep = keep_mask[idx[1]]
+                adj_train['02'] = torch.sparse.FloatTensor(
+                    idx[:, edge_keep], val[edge_keep], adj_q2w.shape)
+                self.model.set_adj(adj_train)
+
             t = time.time()
             refine_doc = self.model(i)
             doc_fea = torch.cat(refine_doc, dim=-1)
@@ -121,8 +140,8 @@ class TrainerFraud(object):
             train_scores = output[self.train_idx]
             train_labels = self.labels[self.train_idx]
 
-            # 纯交叉熵损失
-            loss = F.cross_entropy(train_scores, train_labels)
+            loss = F.cross_entropy(train_scores, train_labels,
+                                   label_smoothing=self.label_smoothing)
 
             self.optim.zero_grad()
             loss.backward()
@@ -133,15 +152,17 @@ class TrainerFraud(object):
             print(f'Epoch {i}  train_loss: {loss_val:.4f}  train_acc: {acc:.4f}  time: {time.time()-t:.2f}s')
 
             if i % 5 == 0:
+                if do_node_drop:
+                    self.model.set_adj(self.clean_adj)
                 acc_valid, loss_valid, f1_valid, acc_test, loss_test, f1_test = self.test(i)
+                if do_node_drop:
+                    self.model.set_adj(adj_train)
 
-                # 全局最优（按测试集acc）
                 if acc_test > global_best_acc:
                     global_best_acc = acc_test
                     global_best_f1 = f1_test
                     global_best_epoch = i
 
-                # 验证集最优 + 早停
                 if acc_valid > best_valid_acc:
                     best_valid_acc = acc_valid
                     best_valid_f1 = f1_valid
@@ -311,6 +332,8 @@ if __name__ == '__main__':
         max_epoch=MAX_EPOCH,
         early_stop_patience=EARLY_STOP_PATIENCE,
         concat_word_emb=CONCAT_WORD_EMB,
+        node_drop_prob=NODE_DROP_PROB,
+        label_smoothing=LABEL_SMOOTHING,
         type_num_node=['query', 'tag', 'word', 'entity'],
         save_name=os.path.join(SAVE_PATH, 'result_torch_fraud.json'),
         # 兼容属性（原Trainer引用但本实验不使用）

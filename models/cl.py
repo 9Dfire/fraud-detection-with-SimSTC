@@ -12,11 +12,15 @@ class Classifier(nn.Module):
             nn.Linear(in_fea, hid_fea),
             nn.BatchNorm1d(hid_fea),
             nn.ReLU(inplace=True),
+            nn.Dropout(drop_out),
+            nn.Linear(hid_fea, hid_fea),
+            nn.BatchNorm1d(hid_fea),
+            nn.ReLU(inplace=True),
+            nn.Dropout(drop_out),
             nn.Linear(hid_fea, out_fea))
 
     def forward(self, doc_fea):
-        z = F.normalize(self.projector(doc_fea),dim=1)
-        return z
+        return self.projector(doc_fea)
 
 
 class UCL(nn.Module):

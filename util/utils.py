@@ -17,12 +17,13 @@ def fetch_to_sparse_tensor(dicts, dict_type, device):
     return torch.sparse.FloatTensor(index, val, shape).to(device)
 
 
-def aggregate(adj_dict, input, other_type_num, softmax=False):
+def aggregate(adj_dict, input, other_type_num, temperatures=None):
     aggregate_output = []
 
     for i in range(other_type_num):
         adj = adj_dict[str(0) + str(i + 1)]
-
+        if temperatures is not None:
+            adj = sparse_rowwise_softmax(adj, temperatures[i])
         aggregate_output.append(torch.sparse.mm(adj, input[i]))
 
     return aggregate_output
@@ -66,6 +67,35 @@ class MyEncoder(json.JSONEncoder):
         if isinstance(obj, bytes):
             return str(obj, encoding='utf-8')
         return json.JSONEncoder.default(self,obj)
+
+def sparse_rowwise_softmax(adj_sp, temperature=1.0):
+    adj = adj_sp.coalesce()
+    indices, values = adj.indices(), adj.values()
+    scaled = torch.exp(values / temperature)
+    n_rows = adj.shape[0]
+    row_sum = torch.zeros(n_rows, device=adj.device)
+    row_sum.scatter_add_(0, indices[0], scaled)
+    norm_values = scaled / (row_sum[indices[0]] + 1e-9)
+    return torch.sparse.FloatTensor(indices, norm_values, adj.shape)
+
+
+def perturb_edges_gaussian(adj_sp, noise_std=0.05):
+    adj = adj_sp.coalesce()
+    indices = adj.indices()
+    values = adj.values()
+    noise = torch.randn(len(values), device=adj.device) * noise_std
+    new_values = torch.clamp(values + noise, min=0.0)
+    return torch.sparse.FloatTensor(indices, new_values, adj.shape)
+
+
+def perturb_edges_dropout(adj_sp, drop_prob=0.1):
+    adj = adj_sp.coalesce()
+    indices = adj.indices()
+    values = adj.values()
+    keep_mask = torch.rand(len(values), device=adj.device) > drop_prob
+    return torch.sparse.FloatTensor(
+        indices[:, keep_mask], values[keep_mask], adj.shape)
+
 
 def save_res(params, acc, f1):
     from collections import defaultdict
