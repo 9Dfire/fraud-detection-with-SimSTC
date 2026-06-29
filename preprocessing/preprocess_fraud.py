@@ -21,9 +21,8 @@ import re
 import os
 from collections import defaultdict
 from scipy.sparse import coo_matrix
-from tqdm import tqdm
+from tqdm import tqdm  # 终端可视化进度条
 
-import jieba
 import jieba.posseg as pseg
 
 # ============================================================
@@ -38,7 +37,6 @@ PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TRAIN_CSV = os.path.join(PROJECT_ROOT, 'data', '训练集结果.csv')   # 训练集CSV路径
 TEST_CSV = os.path.join(PROJECT_ROOT, 'data', '测试集结果.csv')   # 测试集CSV路径
 OUTPUT_DIR = os.path.join(PROJECT_ROOT, 'data', 'fraud_data') + os.sep  # 输出目录
-WORD_EMB_PATH = None                         # Tencent中文词向量路径（None则随机初始化）
 BERT_MODEL = 'bert-base-chinese'             # BERT模型名称
 MIN_FREQ = 5                                 # 最低词频阈值
 WINDOW_SIZE = 5                              # PMI滑动窗口大小
@@ -189,35 +187,12 @@ def tf_idf_transform(inputs, mapping, sparse=False):
 # ============================================================
 # 词向量加载
 # ============================================================
-def load_word_embeddings(word_nodes, emb_path=None, dim=300):
+def load_word_embeddings(word_nodes, dim=300):
     """
-    加载词向量。优先尝试Tencent中文词向量，否则随机初始化。
+    加载词向量。使用随机初始化。
     """
-    if emb_path and os.path.exists(emb_path):
-        print(f'[WordEmb] 从 {emb_path} 加载词向量...')
-        # Tencent词向量格式: 首行 "vocab_size dim"，后续每行 "word v1 v2 ..."
-        word2vec = {}
-        with open(emb_path, 'r', encoding='utf-8') as f:
-            header = f.readline()
-            for line in f:
-                parts = line.strip().split()
-                if len(parts) > dim:
-                    word = parts[0]
-                    vec = [float(x) for x in parts[1:dim + 1]]
-                    word2vec[word] = vec
-        embs = []
-        miss = 0
-        for w in word_nodes:
-            if w in word2vec:
-                embs.append(word2vec[w])
-            else:
-                embs.append(np.zeros(dim, dtype=np.float64))
-                miss += 1
-        print(f'[WordEmb] 命中: {len(word_nodes)-miss}, 未命中: {miss}')
-        return np.array(embs, dtype=np.float64)
-    else:
-        print('[WordEmb] 使用随机初始化词向量')
-        return np.random.randn(len(word_nodes), dim).astype(np.float64) * 0.01
+    print(f'[WordEmb] 使用随机初始化词向量 ({len(word_nodes)} 个词, 维度={dim})')
+    return np.random.randn(len(word_nodes), dim).astype(np.float64) * 0.01
 
 
 # ============================================================
@@ -249,7 +224,7 @@ def encode_entities_bert(entity_names, model_name='bert-base-chinese', dim=768):
 # ============================================================
 # 主预处理流程
 # ============================================================
-def preprocess(train_csv_path, test_csv_path, output_dir, word_emb_path=None,
+def preprocess(train_csv_path, test_csv_path, output_dir,
                bert_model='bert-base-chinese', min_freq=5, window_size=5):
     import pandas as pd
 
@@ -390,7 +365,7 @@ def preprocess(train_csv_path, test_csv_path, output_dir, word_emb_path=None,
     # 10. 词向量
     print('='*60)
     print('[Step 7] 加载词向量')
-    word_emb = load_word_embeddings(word_nodes, word_emb_path, dim=300)
+    word_emb = load_word_embeddings(word_nodes, dim=300)
     print(f'  词向量形状: {word_emb.shape}')
 
     # 11. 实体嵌入（BERT）
@@ -446,7 +421,6 @@ if __name__ == '__main__':
         train_csv_path=TRAIN_CSV,
         test_csv_path=TEST_CSV,
         output_dir=OUTPUT_DIR,
-        word_emb_path=WORD_EMB_PATH,
         bert_model=BERT_MODEL,
         min_freq=MIN_FREQ,
         window_size=WINDOW_SIZE,
